@@ -1,0 +1,1275 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>Budget Familial</title>
+  
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+  
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <style>
+    .hide-scrollbar::-webkit-scrollbar { display: none; }
+    .hide-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    .pb-safe { padding-bottom: env(safe-area-inset-bottom, 30px); }
+    .pt-safe { padding-top: env(safe-area-inset-top, 0px); }
+    body { overscroll-behavior-y: none; background-color: #0f172a; margin: 0; padding: 0; }
+  </style>
+</head>
+<body class="flex justify-center font-sans h-[100dvh] w-screen overflow-hidden text-slate-900 select-none">
+  
+  <div id="root" class="w-full max-w-md bg-slate-50 h-full relative shadow-2xl flex flex-col overflow-hidden"></div>
+
+  <script type="text/babel" data-type="module">
+    import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
+    import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signInWithCustomToken, signOut } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
+    import { getFirestore, collection, doc, setDoc, onSnapshot, updateDoc, deleteDoc } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+
+    const { useState, useEffect, useMemo, useRef, useCallback } = React;
+
+    // =====================================================================
+    // CONSTANTES & CONFIGURATION
+    // =====================================================================
+    const ICONS_DB = [
+      'fa-wallet', 'fa-shopping-cart', 'fa-car', 'fa-home', 'fa-bolt', 
+      'fa-plane', 'fa-graduation-cap', 'fa-baby', 'fa-heart', 'fa-gamepad', 
+      'fa-piggy-bank', 'fa-gift', 'fa-paw', 'fa-mobile-alt', 'fa-tshirt'
+    ];
+
+    const COLORS_DB = [
+      'bg-slate-500', 'bg-red-500', 'bg-orange-500', 'bg-amber-500', 'bg-emerald-500', 
+      'bg-cyan-500', 'bg-blue-500', 'bg-indigo-500', 'bg-purple-500', 'bg-pink-500'
+    ];
+
+    const GRADIENTS = {
+      'bg-slate-500': 'from-slate-500 to-slate-600',
+      'bg-red-500': 'from-red-500 to-red-600',
+      'bg-orange-500': 'from-orange-500 to-orange-600',
+      'bg-amber-500': 'from-amber-400 to-orange-500',
+      'bg-emerald-500': 'from-emerald-400 to-teal-500',
+      'bg-cyan-500': 'from-cyan-400 to-blue-500',
+      'bg-blue-500': 'from-blue-500 to-cyan-600',
+      'bg-indigo-500': 'from-indigo-500 to-purple-600',
+      'bg-purple-500': 'from-purple-500 to-indigo-600',
+      'bg-pink-500': 'from-pink-400 to-rose-500'
+    };
+
+    const DEFAULT_MONTH_CONFIG = {
+      accounts: [
+        { id: 'acc_1', label: 'Compte Principal', color: 'bg-indigo-500', icon: 'fa-wallet' },
+        { id: 'acc_2', label: 'Alimentation', color: 'bg-emerald-500', icon: 'fa-shopping-cart' }
+      ],
+      savings: { goals: [] },
+      bills: [] 
+    };
+
+    // =====================================================================
+    // UTILITAIRES
+    // =====================================================================
+    const parseNumber = (val) => {
+      if (!val) return 0;
+      const num = parseFloat(val.toString().replace(',', '.'));
+      return isNaN(num) ? 0 : num;
+    };
+
+    const fmt = (num, decimals = 2) => Number(num).toFixed(decimals).replace('.', ',');
+
+    const getLocalDateString = () => {
+      const d = new Date();
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    };
+
+    const getCurrentRealMonthStr = () => {
+      const d = new Date();
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    };
+
+    // =====================================================================
+    // SOUS-COMPOSANTS UI
+    // =====================================================================
+    const Toast = ({ message, type, onClose }) => {
+      useEffect(() => {
+        const timer = setTimeout(onClose, 3000);
+        return () => clearTimeout(timer);
+      }, [onClose]);
+
+      const bgColor = type === 'error' ? 'bg-red-500' : 'bg-slate-800';
+      const icon = type === 'error' ? 'fa-exclamation-circle' : 'fa-check-circle';
+
+      return (
+        <div className="fixed top-4 left-1/2 transform -translate-x-1/2 z-[100] animate-in slide-in-from-top-4 fade-in duration-300 w-11/12 max-w-sm">
+          <div className={`${bgColor} text-white px-4 py-3 rounded-2xl shadow-xl flex items-center space-x-3`}>
+            <i className={`fas ${icon}`}></i>
+            <span className="font-bold text-sm">{message}</span>
+          </div>
+        </div>
+      );
+    };
+
+    const BankCard = ({ status, gradient, onClick, pendingAmount, pendingSavings }) => (
+      <div onClick={onClick} className={`shrink-0 w-[280px] h-[170px] rounded-[1.5rem] p-5 text-white shadow-xl cursor-pointer transform transition-transform active:scale-95 bg-gradient-to-br ${gradient} relative overflow-hidden snap-center snap-always flex flex-col justify-between border border-white/20`}>
+        <div className="absolute top-0 right-0 w-32 h-32 bg-white/10 rounded-full blur-2xl -mr-10 -mt-10"></div>
+        <div className="absolute bottom-0 left-0 w-24 h-24 bg-black/10 rounded-full blur-xl -ml-10 -mb-10"></div>
+        <i className={`fas ${status.icon} absolute -right-2 -bottom-4 text-[5rem] opacity-20 transform -rotate-12`}></i>
+        <div className="flex justify-between items-start relative z-10">
+          <i className="fas fa-microchip text-3xl text-white/90 shadow-sm"></i>
+          <div className="flex flex-col items-end space-y-1">
+            <span className="font-bold tracking-widest text-white/90 text-[10px] uppercase bg-black/20 px-3 py-1 rounded-full backdrop-blur-sm">
+              {status.label}
+            </span>
+            {pendingAmount > 0 && (
+              <span className="text-[10px] font-bold text-white bg-rose-500/90 px-2 py-0.5 rounded-full backdrop-blur-sm shadow-sm border border-rose-400/50">
+                -{fmt(pendingAmount, 0)}€ à payer
+              </span>
+            )}
+            {pendingSavings > 0 && (
+              <span className="text-[10px] font-bold text-white bg-teal-500/90 px-2 py-0.5 rounded-full backdrop-blur-sm shadow-sm border border-teal-400/50">
+                -{fmt(pendingSavings, 0)}€ à épargner
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="relative z-10">
+          <p className="text-white/80 text-[10px] mb-0.5 font-bold uppercase tracking-widest">Solde Enveloppe</p>
+          <div className="flex items-baseline space-x-1">
+              <h3 className="text-3xl font-black tracking-tight">{fmt(status.remaining)}</h3>
+              <span className="text-xl font-bold text-white/80">€</span>
+          </div>
+        </div>
+      </div>
+    );
+
+    const BottomSheet = ({ isOpen, onClose, title, icon, children, zIndex = 50 }) => {
+      const [translateY, setTranslateY] = useState(0);
+      const [isDragging, setIsDragging] = useState(false);
+      const startY = useRef(0);
+
+      useEffect(() => {
+        if (isOpen) {
+          setTranslateY(0);
+          setIsDragging(false);
+        }
+      }, [isOpen]);
+
+      const onTouchStart = (e) => {
+        startY.current = e.touches[0].clientY;
+        setIsDragging(true);
+      };
+
+      const onTouchMove = (e) => {
+        const currentY = e.touches[0].clientY;
+        const deltaY = currentY - startY.current;
+        if (deltaY > 0) setTranslateY(deltaY);
+      };
+
+      const onTouchEnd = () => {
+        setIsDragging(false);
+        if (translateY > 100) onClose();
+        else setTranslateY(0);
+      };
+
+      if (!isOpen) return null;
+
+      return (
+        <div className="fixed inset-0 flex flex-col justify-end" style={{ zIndex }}>
+          <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm transition-opacity animate-in fade-in" onClick={onClose}></div>
+          <div 
+            className={`relative bg-white rounded-t-[2rem] p-6 pb-safe w-full shadow-2xl flex flex-col max-h-[90vh] ${!isDragging ? 'transition-transform duration-300' : ''} ${translateY === 0 && !isDragging ? 'animate-in slide-in-from-bottom-full' : ''}`}
+            style={{ transform: `translateY(${translateY}px)` }}
+          >
+            <div className="w-full flex justify-center pb-4 pt-2 -mt-4 touch-none cursor-grab active:cursor-grabbing"
+              onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd}>
+              <div className="w-12 h-1.5 bg-slate-200 rounded-full"></div>
+            </div>
+            
+            <div className="flex justify-between items-center mb-6">
+              <h2 className="text-2xl font-black text-slate-900">
+                {icon && <i className={`fas ${icon} mr-3`}></i>}
+                {title}
+              </h2>
+              <button type="button" onClick={onClose} className="w-8 h-8 bg-slate-100 rounded-full flex items-center justify-center text-slate-500 active:scale-95 shrink-0">
+                <i className="fas fa-times"></i>
+              </button>
+            </div>
+            <div className="overflow-y-auto hide-scrollbar -mx-6 px-6 pb-10">
+              {children}
+            </div>
+          </div>
+        </div>
+      );
+    };
+
+    const CardEditModal = ({ card, onClose, onSave, onDelete }) => {
+      const [draft, setDraft] = useState(card || { id: 'acc_' + Date.now(), label: '', color: 'bg-blue-500', icon: 'fa-wallet' });
+
+      const handleSubmit = (e) => {
+         e.preventDefault();
+         if(!draft.label) return;
+         onSave(draft);
+      };
+
+      return (
+         <BottomSheet isOpen={true} onClose={onClose} title={card ? 'Modifier la carte' : 'Nouvelle carte'} zIndex={70}>
+              <form onSubmit={handleSubmit} className="space-y-4">
+                 <div className="bg-slate-50 rounded-2xl p-4 border border-slate-100">
+                    <label className="block text-xs font-bold text-slate-400 uppercase mb-1">Nom de la carte</label>
+                    <input type="text" value={draft.label} onChange={e=>setDraft({...draft, label: e.target.value})} placeholder="Ex: Compte Épargne" className="w-full bg-transparent outline-none font-bold text-lg text-slate-800" autoFocus required />
+                 </div>
+                 <div className="bg-slate-50 rounded-2xl p-4 border border-slate-100">
+                    <label className="block text-xs font-bold text-slate-400 uppercase mb-3">Couleur</label>
+                    <div className="flex flex-wrap gap-3">
+                       {COLORS_DB.map(c => (
+                          <button type="button" key={c} onClick={()=>setDraft({...draft, color: c})} className={`w-10 h-10 rounded-full shadow-sm transition-all ${c} ${draft.color === c ? 'ring-4 ring-offset-2 ring-slate-300 scale-110' : ''}`}></button>
+                       ))}
+                    </div>
+                 </div>
+                 <div className="bg-slate-50 rounded-2xl p-4 border border-slate-100">
+                    <label className="block text-xs font-bold text-slate-400 uppercase mb-3">Icône</label>
+                    <div className="flex flex-wrap gap-3">
+                       {ICONS_DB.map(i => (
+                          <button type="button" key={i} onClick={()=>setDraft({...draft, icon: i})} className={`w-10 h-10 rounded-xl flex items-center justify-center text-lg transition-colors ${draft.icon === i ? 'bg-slate-800 text-white shadow-md' : 'bg-white text-slate-400 border border-slate-200'}`}><i className={`fas ${i}`}></i></button>
+                       ))}
+                    </div>
+                 </div>
+                 <div className="pt-4 flex space-x-3">
+                    {card && (
+                       <button type="button" onClick={() => onDelete(card.id)} className="px-5 py-4 bg-red-50 text-red-500 rounded-2xl font-bold active:scale-95"><i className="fas fa-trash"></i></button>
+                    )}
+                    <button type="submit" className="flex-1 py-4 bg-slate-900 text-white rounded-2xl font-bold text-lg shadow-lg active:scale-95 transition-transform">Enregistrer</button>
+                 </div>
+              </form>
+         </BottomSheet>
+      );
+    };
+
+    // =====================================================================
+    // COMPOSANTS DE FORMULAIRES ISOLÉS
+    // =====================================================================
+    const TransactionForm = ({ currentConfig, onSubmit, isSubmitting }) => {
+      const [txOperation, setTxOperation] = useState('expense'); 
+      const [newTxAmount, setNewTxAmount] = useState('');
+      const [newTxDesc, setNewTxDesc] = useState('');
+      const [newTxCat, setNewTxCat] = useState('');
+
+      const handleSubmit = (e) => {
+        e.preventDefault();
+        onSubmit({ amount: newTxAmount, desc: newTxDesc, cat: newTxCat || (currentConfig.accounts?.[0]?.id), type: txOperation });
+      };
+
+      return (
+        <React.Fragment>
+          <div className="flex bg-slate-100 p-1 rounded-xl mb-6">
+            <button type="button" onClick={() => setTxOperation('expense')} className={`flex-1 py-2 text-sm font-bold rounded-lg transition-colors ${txOperation === 'expense' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'}`}>
+              <i className="fas fa-minus-circle mr-2 text-slate-400"></i>Dépense
+            </button>
+            <button type="button" onClick={() => setTxOperation('deposit')} className={`flex-1 py-2 text-sm font-bold rounded-lg transition-colors ${txOperation === 'deposit' ? 'bg-white text-emerald-600 shadow-sm' : 'text-slate-500'}`}>
+              <i className="fas fa-plus-circle mr-2"></i>Alimenter
+            </button>
+          </div>
+
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div className={`rounded-2xl p-4 border transition-shadow ${txOperation === 'deposit' ? 'bg-emerald-50 border-emerald-100' : 'bg-slate-50 border-slate-100'}`}>
+              <label className={`block text-xs font-bold uppercase tracking-wider mb-1 ${txOperation === 'deposit' ? 'text-emerald-600' : 'text-slate-400'}`}>Montant</label>
+              <div className={`flex items-center text-3xl font-black ${txOperation === 'deposit' ? 'text-emerald-900' : 'text-slate-900'}`}>
+                <span>{txOperation === 'deposit' ? '+' : '-'}</span>
+                <input type="text" inputMode="decimal" value={newTxAmount} onChange={e => setNewTxAmount(e.target.value.replace('.', ','))} placeholder="0,00" className="w-full bg-transparent border-none outline-none pl-2" autoFocus required />
+              </div>
+            </div>
+            <div className="bg-slate-50 rounded-2xl p-4 border border-slate-100">
+              <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Description</label>
+              <input type="text" value={newTxDesc} onChange={e => setNewTxDesc(e.target.value)} placeholder={txOperation === 'expense' ? "Ex: Courses" : "Ex: Virement"} className="w-full bg-transparent border-none outline-none font-bold text-slate-800" required />
+            </div>
+            <div className="bg-slate-50 rounded-2xl p-4 border border-slate-100">
+              <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-3">Compte / Carte cible</label>
+              <div className="grid grid-cols-2 gap-2">
+                {(currentConfig.accounts || []).map(b => {
+                  const isSelected = newTxCat === b.id || (!newTxCat && currentConfig.accounts[0]?.id === b.id);
+                  return (
+                    <button key={b.id} type="button" onClick={() => setNewTxCat(b.id)} className={`p-3 rounded-xl flex items-center space-x-2 transition-all ${isSelected ? b.color + ' text-white shadow-md' : 'bg-white border border-slate-200 text-slate-500'}`}>
+                      <i className={`fas ${b.icon}`}></i>
+                      <span className="font-bold text-xs truncate">{b.label}</span>
+                    </button>
+                  );
+                })}
+                {(!currentConfig.accounts || currentConfig.accounts.length === 0) && <p className="text-xs text-red-500 col-span-2">Veuillez d'abord créer une carte à l'accueil.</p>}
+              </div>
+            </div>
+            <button type="submit" disabled={isSubmitting || !currentConfig.accounts?.length} className={`w-full mt-8 py-4 text-white rounded-2xl font-bold text-lg shadow-lg active:scale-95 transition-transform disabled:opacity-50 ${txOperation === 'deposit' ? 'bg-emerald-500' : 'bg-slate-900'}`}>
+              {isSubmitting ? "Enregistrement..." : (txOperation === 'deposit' ? "Valider le dépôt" : "Valider la dépense")}
+            </button>
+          </form>
+        </React.Fragment>
+      );
+    };
+
+    const SavingForm = ({ currentConfig, onSubmit, isSubmitting }) => {
+      const [saveAmount, setSaveAmount] = useState('');
+      const [saveSource, setSaveSource] = useState('');
+      const [saveDest, setSaveDest] = useState('emergency');
+
+      const handleSubmit = (e) => {
+        e.preventDefault();
+        onSubmit({ amount: saveAmount, source: saveSource || (currentConfig.accounts?.[0]?.id), dest: saveDest });
+      };
+
+      return (
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div className="bg-emerald-50 rounded-2xl p-4 border border-emerald-100">
+            <label className="block text-xs font-bold text-emerald-600 uppercase tracking-wider mb-1">Montant à épargner</label>
+            <div className="flex items-center text-3xl font-black text-emerald-900">
+              <span>€</span>
+              <input type="text" inputMode="decimal" value={saveAmount} onChange={e => setSaveAmount(e.target.value.replace('.', ','))} placeholder="0,00" className="w-full bg-transparent border-none outline-none pl-2" autoFocus required />
+            </div>
+          </div>
+          <div className="bg-slate-50 rounded-2xl p-4 border border-slate-100">
+            <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-3">Depuis le compte de</label>
+            <div className="grid grid-cols-2 gap-2">
+              {(currentConfig.accounts || []).map(b => {
+                const isSelected = saveSource === b.id || (!saveSource && currentConfig.accounts[0]?.id === b.id);
+                return (
+                  <button key={b.id} type="button" onClick={() => setSaveSource(b.id)} className={`p-3 rounded-xl flex items-center space-x-2 transition-all ${isSelected ? b.color + ' text-white shadow-md' : 'bg-white border border-slate-200 text-slate-500'}`}>
+                    <i className={`fas ${b.icon}`}></i>
+                    <span className="font-bold text-xs truncate">{b.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <div className="bg-slate-50 rounded-2xl p-4 border border-slate-100">
+            <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Vers l'objectif</label>
+            <select value={saveDest} onChange={e => setSaveDest(e.target.value)} className="w-full bg-transparent border-none outline-none font-bold text-slate-800">
+              <option value="emergency">Fonds d'urgence (Sécurité)</option>
+              {(currentConfig.savings?.goals || []).map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
+            </select>
+          </div>
+          <button type="submit" disabled={isSubmitting} className="w-full mt-8 py-4 bg-emerald-500 text-white rounded-2xl font-bold text-lg shadow-lg active:scale-95 transition-transform disabled:opacity-50">
+            {isSubmitting ? "Enregistrement..." : "Valider le transfert"}
+          </button>
+        </form>
+      );
+    };
+
+    const BillsTab = ({ config, onSave, showToast }) => {
+      const [draftBills, setDraftBills] = useState(config.bills || []);
+      const [isSaving, setIsSaving] = useState(false);
+      const [filterAccounts, setFilterAccounts] = useState([]); 
+
+      useEffect(() => { setDraftBills(config.bills || []); }, [config.bills]);
+
+      const addBill = () => {
+        const defaultOwner = filterAccounts.length > 0 ? filterAccounts : (config.accounts && config.accounts.length > 0 ? [config.accounts[0].id] : []);
+        setDraftBills([...draftBills, { id: Date.now(), name: '', amount: '', owners: defaultOwner, paid: false }]);
+      };
+      
+      const deleteBill = (id) => setDraftBills(draftBills.filter(b => b.id !== id));
+      const updateBill = (id, field, value) => setDraftBills(draftBills.map(b => b.id === id ? { ...b, [field]: value } : b));
+
+      const handleSave = async () => {
+        setIsSaving(true);
+        try {
+          await onSave({ bills: draftBills });
+          showToast("Factures sauvegardées", "success");
+        } catch (e) {
+          showToast("Erreur: " + e.message, "error");
+        } finally {
+          setIsSaving(false);
+        }
+      };
+
+      const toggleFilter = (id) => {
+          if (filterAccounts.includes(id)) {
+              setFilterAccounts(filterAccounts.filter(f => f !== id));
+          } else {
+              setFilterAccounts([...filterAccounts, id]);
+          }
+      };
+
+      const displayedBills = filterAccounts.length === 0
+          ? draftBills
+          : draftBills.filter(b => {
+              const owners = b.owners || [];
+              return filterAccounts.some(id => owners.includes(id));
+          });
+
+      return (
+         <div className="pt-6 px-6 animate-in slide-in-from-right-8 duration-300 pb-24">
+            <div className="flex justify-between items-center mb-6">
+              <h2 className="text-2xl font-black text-slate-900">Vos Factures</h2>
+              <button onClick={handleSave} disabled={isSaving} className="bg-slate-900 text-white px-4 py-2 rounded-xl font-bold text-sm shadow-md active:scale-95 transition-transform flex items-center">
+                {isSaving ? <i className="fas fa-spinner fa-spin"></i> : "Sauver"}
+              </button>
+            </div>
+
+            <div className="mb-6 border-b border-slate-100 pb-6">
+              <div className="flex items-center justify-between mb-3">
+                 <h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider"><i className="fas fa-filter mr-2"></i>Filtre & Calculateur</h3>
+                 {filterAccounts.length > 0 && (
+                    <button onClick={() => setFilterAccounts([])} className="text-[10px] font-bold text-indigo-500 underline active:scale-95">Réinitialiser</button>
+                 )}
+              </div>
+              <div className="flex flex-wrap gap-2 mb-4">
+                {(config.accounts || []).map(acc => {
+                    const isSelected = filterAccounts.includes(acc.id);
+                    return (
+                        <button key={acc.id} onClick={() => toggleFilter(acc.id)} className={`px-3 py-2 rounded-xl text-xs font-bold transition-all border ${isSelected ? acc.color + ' text-white border-transparent shadow-md transform scale-105' : 'bg-white text-slate-500 border-slate-200 hover:bg-slate-50'}`}>
+                            {acc.label}
+                        </button>
+                    )
+                })}
+              </div>
+
+              {filterAccounts.length > 0 && (
+                  <div className="bg-slate-800 p-5 rounded-2xl shadow-lg relative overflow-hidden animate-in fade-in slide-in-from-top-4">
+                    <i className="fas fa-calculator absolute -right-4 -bottom-4 text-[6rem] text-white opacity-5 transform -rotate-12"></i>
+                    <h3 className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-4 relative z-10">Reste à payer (Comptes filtrés)</h3>
+                    <div className="space-y-3 relative z-10">
+                      {filterAccounts.map(accId => {
+                        const acc = (config.accounts || []).find(a => a.id === accId);
+                        if (!acc) return null;
+                        
+                        const total = displayedBills.filter(b => !b.paid).reduce((sum, b) => {
+                            const owners = b.owners || [];
+                            if (!owners.includes(accId)) return sum;
+                            return sum + (parseNumber(b.amount) / owners.length);
+                        }, 0);
+
+                        return (
+                          <div key={accId} className="flex justify-between items-center border-b border-slate-700/50 pb-3 last:border-0 last:pb-0">
+                            <div className="flex items-center space-x-3">
+                              <div className={`w-8 h-8 rounded-full ${acc.color} flex items-center justify-center text-white text-xs shadow-sm`}><i className={`fas ${acc.icon}`}></i></div>
+                              <span className="font-bold text-slate-200 text-sm">{acc.label}</span>
+                            </div>
+                            <span className="font-black text-emerald-400 text-xl">{fmt(total)} €</span>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </div>
+              )}
+            </div>
+            
+            <div className="space-y-4">
+              {displayedBills.length === 0 && (
+                <p className="text-sm text-slate-400 text-center py-6 border border-dashed border-slate-200 rounded-2xl">
+                  {draftBills.length === 0 ? "Aucune facture configurée." : "Aucune facture pour cette sélection."}
+                </p>
+              )}
+              {displayedBills.map(bill => {
+                const billOwners = bill.owners || [];
+                const splitAmount = billOwners.length > 0 ? (parseNumber(bill.amount) / billOwners.length) : 0;
+
+                return (
+                  <div key={bill.id} className="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm relative animate-in fade-in">
+                    <button type="button" onClick={() => deleteBill(bill.id)} className="absolute -top-3 -right-3 bg-white text-red-500 w-8 h-8 rounded-full flex items-center justify-center border border-red-100 shadow-sm hover:bg-red-50"><i className="fas fa-times"></i></button>
+                    <div className="flex justify-between mb-4 space-x-3">
+                      <div className="w-full focus-within:ring-2 focus-within:ring-indigo-100 rounded-xl">
+                         <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1 px-1">Nom</label>
+                         <input type="text" value={bill.name} onChange={e => updateBill(bill.id, 'name', e.target.value)} className="font-bold bg-slate-50 border border-slate-100 rounded-xl p-2.5 w-full text-sm outline-none" placeholder="Ex: Loyer" />
+                      </div>
+                      <div className="shrink-0 w-28 focus-within:ring-2 focus-within:ring-indigo-100 rounded-xl">
+                         <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1 px-1">Montant Total</label>
+                         <div className="flex items-center bg-slate-50 border border-slate-100 rounded-xl p-2.5">
+                           <input type="text" inputMode="decimal" value={bill.amount} onChange={e => updateBill(bill.id, 'amount', e.target.value.replace('.', ','))} className="w-full text-right font-bold text-sm outline-none bg-transparent" placeholder="0,00" /> <span className="ml-1 font-bold text-slate-400">€</span>
+                         </div>
+                      </div>
+                    </div>
+                    
+                    <div className="mt-3 pt-3 border-t border-slate-50">
+                      <div className="flex justify-between items-end mb-2">
+                        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Lier des cartes à cette facture</span>
+                        <span className="text-xs font-bold text-indigo-600 bg-indigo-50 px-2 py-1 rounded-lg">Part : {fmt(splitAmount)} € / carte</span>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {(config.accounts || []).map(acc => {
+                          const isSelected = billOwners.includes(acc.id);
+                          return (
+                            <button key={acc.id} type="button" onClick={() => updateBill(bill.id, 'owners', isSelected ? billOwners.filter(id => id !== acc.id) : [...billOwners, acc.id])} className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all border ${isSelected ? acc.color + ' text-white border-transparent shadow-sm' : 'bg-slate-50 text-slate-400 border-slate-200 hover:bg-slate-100'}`}>
+                              <i className={`fas ${isSelected ? 'fa-check' : 'fa-plus'} mr-1.5 opacity-60`}></i>{acc.label}
+                            </button>
+                          )
+                        })}
+                        {(!config.accounts || config.accounts.length === 0) && <span className="text-xs text-red-400 italic">Veuillez créer des cartes à l'accueil.</span>}
+                      </div>
+                    </div>
+                  </div>
+                )
+              })}
+              <button type="button" onClick={addBill} className="w-full py-4 mt-2 bg-slate-50 text-slate-600 rounded-2xl font-bold border border-slate-200 hover:bg-slate-100 transition-colors border-dashed">
+                <i className="fas fa-plus mr-2"></i>Ajouter une facture
+              </button>
+            </div>
+         </div>
+      );
+    }
+
+    // =====================================================================
+    // COMPOSANT PRINCIPAL APP
+    // =====================================================================
+    function App() {
+      const [user, setUser] = useState(null);
+      const [fatalError, setFatalError] = useState(null);
+      const [isLoading, setIsLoading] = useState(true);
+      const [toast, setToast] = useState(null);
+
+      const [activeTab, setActiveTab] = useState('home'); 
+      const [currentMonth, setCurrentMonth] = useState(getCurrentRealMonthStr());
+      
+      const [allTransactions, setAllTransactions] = useState([]);
+      const [allMonthsConfig, setAllMonthsConfig] = useState({});
+      
+      // UI State
+      const [showAddSheet, setShowAddSheet] = useState(false);
+      const [showSavingsSheet, setShowSavingsSheet] = useState(false);
+      const [historyCard, setHistoryCard] = useState(null);
+      const [showPaidBills, setShowPaidBills] = useState(false);
+      const [editingCard, setEditingCard] = useState(undefined);
+      
+      const [showNewGoal, setShowNewGoal] = useState(false);
+      const [goalData, setGoalData] = useState({ id: null, name: '', target: '', monthlyTarget: '', icon: 'fa-piggy-bank', color: 'bg-indigo-500', owners: [] });
+      const [isSubmitting, setIsSubmitting] = useState(false);
+
+      // Login Form
+      const [loginEmail, setLoginEmail] = useState('');
+      const [loginPassword, setLoginPassword] = useState('');
+
+      // Firebase Init 
+      const firebaseConfig = useMemo(() => typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {
+        apiKey: "AIzaSyC1G7-GcVeW6-3mmAWLBhYh63bmIDJha5g",
+        authDomain: "budget-famille-89386.firebaseapp.com",
+        projectId: "budget-famille-89386",
+        storageBucket: "budget-famille-89386.firebasestorage.app",
+        messagingSenderId: "358710066350",
+        appId: "1:358710066350:web:90bfc44b446851c07a413f"
+      }, []);
+      
+      const app = useMemo(() => initializeApp(firebaseConfig), [firebaseConfig]);
+      const auth = useMemo(() => getAuth(app), [app]);
+      const db = useMemo(() => getFirestore(app), [app]);
+
+      const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app';
+
+      const showToast = useCallback((message, type = 'success') => {
+        setToast({ message, type, id: Date.now() });
+      }, []);
+
+      // Auth Effect
+      useEffect(() => {
+        const initAuth = async () => {
+          try {
+            if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+              await signInWithCustomToken(auth, __initial_auth_token);
+            }
+          } catch (error) {
+            setFatalError(`Erreur d'authentification : ${error.message}`);
+          }
+        };
+        initAuth();
+        
+        const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+          setUser(currentUser);
+          setIsLoading(false);
+        });
+        return () => unsubscribe();
+      }, [auth]);
+
+      const handleLogin = async (e) => {
+        e.preventDefault();
+        setIsSubmitting(true);
+        try {
+          await signInWithEmailAndPassword(auth, loginEmail, loginPassword);
+        } catch (error) {
+          showToast("Email ou mot de passe incorrect.", "error");
+        } finally {
+          setIsSubmitting(false);
+        }
+      };
+
+      const handleLogout = async () => {
+        if (window.confirm("Voulez-vous vraiment vous déconnecter ?")) {
+          try {
+            await signOut(auth);
+          } catch (error) {
+            showToast("Erreur lors de la déconnexion", "error");
+          }
+        }
+      };
+
+      // Data Fetching
+      useEffect(() => {
+        if (!user) return;
+        
+        let isMounted = true;
+        const txPath = `artifacts/${appId}/users/${user.uid}/transactions`;
+        const monthsPath = `artifacts/${appId}/users/${user.uid}/months`;
+
+        const txRef = collection(db, txPath);
+        const monthsRef = collection(db, monthsPath);
+
+        const unsubTx = onSnapshot(txRef, (snapshot) => {
+          if (!isMounted) return;
+          setAllTransactions(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+        }, error => { if(isMounted) setFatalError("Erreur Firebase: Vérifiez vos Security Rules."); });
+
+        const unsubMonths = onSnapshot(monthsRef, (snapshot) => {
+          if (!isMounted) return;
+          const monthsData = {};
+          snapshot.docs.forEach(doc => { monthsData[doc.id] = doc.data(); });
+          setAllMonthsConfig(monthsData);
+        }, error => { if(isMounted) setFatalError("Erreur Firebase: Vérifiez vos Security Rules."); });
+
+        return () => {
+          isMounted = false;
+          unsubTx(); 
+          unsubMonths(); 
+        };
+      }, [user, db, appId]);
+
+      const actualMonthsPath = user ? `artifacts/${appId}/users/${user.uid}/months` : '';
+      const actualTxPath = user ? `artifacts/${appId}/users/${user.uid}/transactions` : '';
+      const currentConfig = allMonthsConfig[currentMonth] || DEFAULT_MONTH_CONFIG;
+
+      // Initialisation du mois en utilisant "setDoc avec merge" pour la fiabilité
+      useEffect(() => {
+        if (!user || isLoading || !actualMonthsPath) return;
+
+        if (Object.keys(allMonthsConfig).length > 0 && !allMonthsConfig[currentMonth]) {
+          const sortedMonths = Object.keys(allMonthsConfig).sort();
+          const pastMonths = sortedMonths.filter(m => m < currentMonth);
+          const lastMonthKey = pastMonths.length > 0 ? pastMonths[pastMonths.length - 1] : null;
+          
+          const baseConfig = lastMonthKey ? allMonthsConfig[lastMonthKey] : DEFAULT_MONTH_CONFIG;
+          const newConfig = JSON.parse(JSON.stringify(baseConfig));
+          newConfig.bills = (newConfig.bills || []).map(b => ({ ...b, paid: false }));
+          
+          setDoc(doc(db, actualMonthsPath, currentMonth), newConfig, { merge: true })
+            .catch(e => console.error("Erreur création mois silencieuse", e));
+        }
+      }, [currentMonth, user, allMonthsConfig, isLoading, db, actualMonthsPath]);
+
+      // Memoization
+      const finances = useMemo(() => {
+        if (!currentConfig) return { txs: [], totalBills: 0, pendingAmounts: {}, pendingSavingsAmounts: {} };
+        
+        const txs = allTransactions.filter(t => t.month === currentMonth).sort((a,b) => b.timestamp - a.timestamp);
+        const bills = currentConfig.bills || [];
+        const pendingAmounts = {};
+        const pendingSavingsAmounts = {};
+        
+        bills.forEach(b => {
+          if (!b.paid && b.owners && b.owners.length > 0) {
+            const amount = parseNumber(b.amount);
+            const splitAmount = amount / b.owners.length;
+            b.owners.forEach(ownerId => { pendingAmounts[ownerId] = (pendingAmounts[ownerId] || 0) + splitAmount; });
+          }
+        });
+
+        (currentConfig.savings?.goals || []).forEach(g => {
+          const mTarget = parseNumber(g.monthlyTarget);
+          if (mTarget > 0 && g.owners && g.owners.length > 0) {
+            const targetPerOwner = mTarget / g.owners.length;
+            g.owners.forEach(ownerId => {
+              const savedByOwnerThisMonth = txs.filter(t => t.type === 'saving' && t.destination === g.id && t.owner === ownerId).reduce((sum, t) => sum + t.amount, 0);
+              const remainingForOwner = Math.max(0, targetPerOwner - savedByOwnerThisMonth);
+              if (remainingForOwner > 0) pendingSavingsAmounts[ownerId] = (pendingSavingsAmounts[ownerId] || 0) + remainingForOwner;
+            });
+          }
+        });
+
+        const totalBills = bills.reduce((sum, b) => sum + parseNumber(b.amount), 0);
+        return { pendingAmounts, pendingSavingsAmounts, txs, totalBills };
+      }, [allTransactions, currentConfig, currentMonth]);
+
+      const budgetStatuses = useMemo(() => {
+        const statuses = {};
+        (currentConfig?.accounts || []).forEach(acc => {
+          let legacyTotalAllowed = 0;
+          Object.keys(allMonthsConfig).forEach(m => {
+            const mConfig = allMonthsConfig[m];
+            if (mConfig.budgets && (mConfig.budgets[acc.id] || mConfig.budgets[acc.category])) {
+               const limit = mConfig.budgets[acc.id]?.limit || mConfig.budgets[acc.category]?.limit;
+               legacyTotalAllowed += parseNumber(limit);
+            }
+          });
+
+          const accountTxs = allTransactions.filter(t => (t.category === acc.id || t.category === acc.category) && (t.type === 'expense' || t.type === 'deposit'));
+          const totalManualDeposits = accountTxs.filter(t => t.amount > 0).reduce((acc, t) => acc + t.amount, 0);
+          const totalExpenses = accountTxs.filter(t => t.amount < 0).reduce((acc, t) => acc + Math.abs(t.amount), 0);
+
+          const remaining = legacyTotalAllowed + totalManualDeposits - totalExpenses;
+          const monthTxs = accountTxs.filter(t => t.month === currentMonth);
+          const spentThisMonth = monthTxs.filter(t => t.amount < 0).reduce((acc, t) => acc + Math.abs(t.amount), 0);
+          const depositedThisMonth = monthTxs.filter(t => t.amount > 0).reduce((acc, t) => acc + t.amount, 0);
+
+          const totalAvailableThisMonth = remaining + spentThisMonth;
+          const [y, m] = currentMonth.split('-').map(Number);
+          const today = new Date();
+          const totalDaysInMonth = new Date(y, m, 0).getDate(); 
+          
+          let elapsedDays = 0;
+          if (today.getFullYear() === y && (today.getMonth() + 1) === m) elapsedDays = today.getDate();
+          else if (new Date(y, m - 1, 1) < new Date(today.getFullYear(), today.getMonth(), 1)) elapsedDays = totalDaysInMonth;
+          
+          const baseDailyAllowance = totalAvailableThisMonth / totalDaysInMonth;
+          const accumulatedDailyBudget = (baseDailyAllowance * elapsedDays) - spentThisMonth;
+
+          statuses[acc.id] = { ...acc, remaining, spentThisMonth, depositedThisMonth, baseDailyAllowance, accumulatedDailyBudget };
+        });
+        return statuses;
+      }, [allTransactions, allMonthsConfig, currentConfig, currentMonth]);
+
+      const globalSavings = useMemo(() => {
+        const savingTxs = allTransactions.filter(t => t.type === 'saving');
+        const emergencyTotal = savingTxs.filter(t => t.destination === 'emergency').reduce((a, b) => a + b.amount, 0);
+        const goalsData = {};
+        savingTxs.filter(t => t.destination !== 'emergency').forEach(t => {
+          goalsData[t.destination] = (goalsData[t.destination] || 0) + t.amount;
+        });
+        return { emergencyTotal, goalsData, savingTxs: savingTxs.sort((a,b)=>b.timestamp-a.timestamp) };
+      }, [allTransactions]);
+
+      // ACTIONS SÉCURISÉES PAR TRY...CATCH ET SETDOC(MERGE)
+      const handleAddTransaction = async ({ amount, desc, cat, type }) => {
+        if (!user || isSubmitting) return;
+        setIsSubmitting(true);
+        
+        const amountParsed = parseNumber(amount);
+        if (amountParsed <= 0) { showToast("Montant invalide", "error"); setIsSubmitting(false); return; }
+
+        const finalAmount = type === 'expense' ? -Math.abs(amountParsed) : Math.abs(amountParsed);
+        try {
+          const ref = doc(collection(db, actualTxPath));
+          // Remplacement sécurisé pour empêcher les plantages 'undefined'
+          await setDoc(ref, {
+            month: currentMonth, date: getLocalDateString(), amount: finalAmount, desc,
+            category: cat || 'unassigned', owner: 'Système', type, timestamp: Date.now()
+          });
+          setShowAddSheet(false);
+          showToast("Transaction ajoutée");
+        } catch (e) { showToast("Erreur: " + e.message, "error"); } 
+        finally { setIsSubmitting(false); }
+      };
+
+      const handleAddSaving = async ({ amount, source, dest }) => {
+        if (!user || isSubmitting) return;
+        setIsSubmitting(true);
+        const amountParsed = parseNumber(amount);
+        if (amountParsed <= 0) { setIsSubmitting(false); return; }
+
+        try {
+          const ref = doc(collection(db, actualTxPath));
+          await setDoc(ref, {
+            month: currentMonth, date: getLocalDateString(), amount: Math.abs(amountParsed),
+            desc: `Épargne -> ${dest === 'emergency' ? "Urgence" : currentConfig.savings?.goals?.find(g=>g.id===dest)?.name || 'Projet'}`,
+            destination: dest || 'emergency', owner: source || 'unassigned', type: 'saving', timestamp: Date.now()
+          });
+          setShowSavingsSheet(false);
+          showToast("Épargne validée");
+        } catch(e) { showToast("Erreur: " + e.message, "error"); } 
+        finally { setIsSubmitting(false); }
+      };
+
+      const toggleBill = async (billId, currentPaidStatus) => {
+        try {
+          const bill = (currentConfig.bills || []).find(b => b.id === billId);
+          if (!bill) return;
+
+          const isPaying = !currentPaidStatus;
+          const updatedBills = currentConfig.bills.map(b => b.id === billId ? { ...b, paid: isPaying } : b);
+          
+          // 1. Mettre à jour le statut de la facture
+          await setDoc(doc(db, actualMonthsPath, currentMonth), { bills: updatedBills }, { merge: true });
+
+          // 2. Créer ou supprimer les transactions liées
+          if (isPaying) {
+            const owners = bill.owners || [];
+            if (owners.length > 0) {
+              const splitAmount = parseNumber(bill.amount) / owners.length;
+              const txPromises = owners.map(ownerId => {
+                const ref = doc(collection(db, actualTxPath));
+                return setDoc(ref, {
+                  month: currentMonth,
+                  date: getLocalDateString(),
+                  amount: -Math.abs(splitAmount),
+                  desc: `Facture : ${bill.name}`,
+                  category: ownerId,
+                  owner: 'Système',
+                  type: 'expense',
+                  timestamp: Date.now(),
+                  linkedBillId: bill.id // Identifiant invisible pour pouvoir annuler
+                });
+              });
+              await Promise.all(txPromises);
+              showToast("Facture réglée et déduite !");
+            } else {
+              showToast("Facture validée (aucun compte lié).");
+            }
+          } else {
+            // Annulation du paiement
+            const linkedTxs = allTransactions.filter(t => t.linkedBillId === bill.id && t.month === currentMonth);
+            const deletePromises = linkedTxs.map(t => deleteDoc(doc(db, actualTxPath, t.id)));
+            await Promise.all(deletePromises);
+            showToast("Paiement annulé, soldes restaurés.");
+          }
+        } catch(e) { showToast("Erreur factures: " + e.message, "error"); }
+      };
+
+      const handleSaveCard = async (cardDraft) => {
+         try {
+           let updatedAccounts = [...(currentConfig.accounts || [])];
+           const exists = updatedAccounts.findIndex(a => a.id === cardDraft.id);
+           if(exists >= 0) updatedAccounts[exists] = cardDraft;
+           else updatedAccounts.push(cardDraft);
+           
+           // Remplace updateDoc par setDoc {merge: true} qui est 100% stable
+           await setDoc(doc(db, actualMonthsPath, currentMonth), { accounts: updatedAccounts }, { merge: true });
+           setEditingCard(undefined);
+           showToast("Carte sauvegardée");
+         } catch(e) { showToast("Erreur: " + e.message, "error"); }
+      };
+
+      const handleDeleteCard = async (cardId) => {
+         if(window.confirm("Supprimer cette carte ? Ses transactions ne seront plus comptabilisées.")){
+             try {
+               const updatedAccounts = (currentConfig.accounts || []).filter(a => a.id !== cardId);
+               await setDoc(doc(db, actualMonthsPath, currentMonth), { accounts: updatedAccounts }, { merge: true });
+               setEditingCard(undefined);
+               setHistoryCard(null); 
+               showToast("Carte supprimée");
+             } catch(e) { showToast("Erreur: " + e.message, "error"); }
+         }
+      };
+
+      const handleSaveGoal = async (e) => {
+        e.preventDefault();
+        if (!goalData.name || !goalData.target) return;
+        try {
+          const newGoalObj = {
+            id: goalData.id || Date.now().toString(),
+            name: goalData.name, 
+            target: parseNumber(goalData.target),
+            monthlyTarget: parseNumber(goalData.monthlyTarget), 
+            icon: goalData.icon,
+            color: goalData.color, 
+            owners: goalData.owners || []
+          };
+
+          let newGoals = [...(currentConfig.savings?.goals || [])];
+          
+          if (goalData.id) {
+            // Mise à jour d'un existant
+            const index = newGoals.findIndex(g => g.id === goalData.id);
+            if (index > -1) newGoals[index] = newGoalObj;
+            else newGoals.push(newGoalObj);
+          } else {
+            // Création d'un nouveau
+            newGoals.push(newGoalObj);
+          }
+
+          await setDoc(doc(db, actualMonthsPath, currentMonth), { savings: { goals: newGoals } }, { merge: true });
+          setShowNewGoal(false);
+          setGoalData({ id: null, name: '', target: '', monthlyTarget: '', icon: 'fa-piggy-bank', color: 'bg-indigo-500', owners: [] });
+          showToast(goalData.id ? "Objectif modifié" : "Objectif créé");
+        } catch(e) { showToast("Erreur: " + e.message, "error"); }
+      };
+
+      const handleEditGoalClick = (goal) => {
+        setGoalData({
+          id: goal.id,
+          name: goal.name,
+          target: goal.target !== undefined ? goal.target.toString().replace('.', ',') : '',
+          monthlyTarget: goal.monthlyTarget !== undefined ? goal.monthlyTarget.toString().replace('.', ',') : '',
+          icon: goal.icon || 'fa-piggy-bank',
+          color: goal.color || 'bg-indigo-500',
+          owners: goal.owners || []
+        });
+        setShowNewGoal(true);
+        const mainEl = document.getElementById('main-scroll');
+        if (mainEl) mainEl.scrollTo({ top: 0, behavior: 'smooth' });
+      };
+      
+      const handleDeleteGoal = async (id) => {
+        if(window.confirm("Supprimer cet objectif d'épargne ? (L'argent sera conservé dans l'historique mais le projet supprimé)")) {
+           try {
+             const newGoals = (currentConfig.savings?.goals || []).filter(g => g.id !== id);
+             await setDoc(doc(db, actualMonthsPath, currentMonth), { savings: { goals: newGoals } }, { merge: true });
+             showToast("Objectif supprimé");
+           } catch(e) { showToast("Erreur: " + e.message, "error"); }
+        }
+      };
+
+      const handleDeleteTransaction = async (txId) => {
+        const tx = allTransactions.find(t => t.id === txId);
+        const msg = tx?.linkedBillId 
+          ? "Cette transaction est liée à une facture validée. La supprimer manuellement ici est déconseillé. Il vaut mieux décocher la facture à l'accueil. Continuer ?"
+          : "Voulez-vous vraiment annuler cette transaction ? Le solde de la carte sera mis à jour.";
+
+        if (window.confirm(msg)) {
+          try {
+            await deleteDoc(doc(db, actualTxPath, txId));
+            showToast("Transaction supprimée");
+          } catch (e) { showToast("Erreur: " + e.message, "error"); }
+        }
+      };
+
+      const changeMonth = (offset) => {
+        const [year, month] = currentMonth.split('-').map(Number);
+        const date = new Date(year, month - 1 + offset, 1);
+        const newMonthStr = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+        
+        if (newMonthStr > getCurrentRealMonthStr()) {
+          showToast("Vous ne pouvez pas anticiper les mois futurs.", "error");
+          return;
+        }
+        setCurrentMonth(newMonthStr);
+      };
+
+      const formatMonth = (ym) => {
+        const [y, m] = ym.split('-');
+        const date = new Date(y, m - 1);
+        return date.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
+      };
+
+      // Rendu principal
+      if (fatalError) return (
+        <div className="h-full w-full bg-slate-50 flex items-center justify-center p-6 text-center text-slate-900 font-sans">
+          <div className="bg-white p-6 rounded-3xl shadow-xl border border-red-100 w-full max-w-md">
+            <i className="fas fa-exclamation-triangle text-5xl text-red-500 mb-4"></i>
+            <h2 className="text-xl font-black mb-2">Problème réseau</h2>
+            <p className="text-slate-600 font-medium text-sm mb-6 bg-red-50 p-3 rounded-xl border border-red-100 break-words">{fatalError}</p>
+          </div>
+        </div>
+      );
+
+      if (isLoading) return (
+        <div className="h-full w-full flex items-center justify-center bg-slate-50">
+          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600"></div>
+        </div>
+      );
+
+      // Ecran de connexion (Accès sécurisé)
+      if (!user) return (
+        <div className="h-screen w-screen flex flex-col items-center justify-center bg-slate-50 p-6 pt-safe pb-safe">
+          <div className="bg-white p-8 rounded-[2rem] shadow-xl w-full max-w-sm border border-slate-100">
+            <div className="w-16 h-16 bg-indigo-100 rounded-full flex items-center justify-center mx-auto mb-6 shadow-inner">
+              <i className="fas fa-lock text-2xl text-indigo-500"></i>
+            </div>
+            <h2 className="text-2xl font-black text-slate-900 mb-2 text-center">Accès Sécurisé</h2>
+            <form onSubmit={handleLogin} className="space-y-4 mt-8">
+              <div className="bg-slate-50 rounded-xl p-3 border border-slate-100 focus-within:ring-2 focus-within:ring-indigo-500 transition-shadow">
+                <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Email partagé</label>
+                <input type="email" value={loginEmail} onChange={e=>setLoginEmail(e.target.value)} placeholder="votre@email.com" className="w-full bg-transparent border-none outline-none font-bold text-slate-800" required />
+              </div>
+              <div className="bg-slate-50 rounded-xl p-3 border border-slate-100 focus-within:ring-2 focus-within:ring-indigo-500 transition-shadow">
+                <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Mot de passe secret</label>
+                <input type="password" value={loginPassword} onChange={e=>setLoginPassword(e.target.value)} placeholder="••••••••" className="w-full bg-transparent border-none outline-none font-bold text-slate-800" required />
+              </div>
+              <button type="submit" disabled={isSubmitting} className="w-full py-4 bg-slate-900 text-white rounded-2xl font-bold text-lg shadow-lg active:scale-95 transition-transform mt-4 disabled:opacity-50">
+                {isSubmitting ? "Connexion..." : "Ouvrir le coffre-fort"}
+              </button>
+            </form>
+          </div>
+          {toast && <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />}
+        </div>
+      );
+
+      if (!currentConfig) return (
+        <div className="h-full w-full flex items-center justify-center bg-slate-50">
+          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600"></div>
+        </div>
+      );
+
+      const emergencyTarget = finances.totalBills * 3;
+      const totalEnveloppes = (currentConfig.accounts || []).reduce((sum, acc) => sum + (budgetStatuses[acc.id]?.remaining || 0), 0);
+      const isCurrentRealMonth = currentMonth === getCurrentRealMonthStr();
+
+      return (
+        <React.Fragment>
+          {toast && <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />}
+
+          <header className="px-6 pt-safe pb-4 flex justify-between items-center bg-white z-30 shrink-0 border-b border-slate-100 shadow-sm">
+            <div className="w-10 pt-4"></div>
+            <div className="flex items-center space-x-4 pt-4">
+              <button onClick={() => changeMonth(-1)} className="p-2 bg-slate-100 rounded-full text-slate-600 hover:bg-slate-200 transition-colors active:scale-90"><i className="fas fa-chevron-left"></i></button>
+              <div className="text-sm font-black text-slate-800 capitalize w-32 text-center">{formatMonth(currentMonth)}</div>
+              <button onClick={() => changeMonth(1)} disabled={isCurrentRealMonth} className={`p-2 rounded-full transition-colors ${isCurrentRealMonth ? 'bg-slate-50 text-slate-300 cursor-not-allowed' : 'bg-slate-100 text-slate-600 hover:bg-slate-200 active:scale-90'}`}>
+                <i className="fas fa-chevron-right"></i>
+              </button>
+            </div>
+            <div className="w-10 pt-4 text-right">
+              <button onClick={handleLogout} className="text-slate-400 hover:text-red-500 active:scale-90 transition-colors" title="Se déconnecter">
+                <i className="fas fa-sign-out-alt text-xl"></i>
+              </button>
+            </div>
+          </header>
+
+          <main id="main-scroll" className="flex-1 overflow-y-auto hide-scrollbar pb-24 relative">
+            {activeTab === 'home' && (
+              <div className="pt-6 animate-in fade-in duration-300">
+                <div className="text-center px-6 pb-2">
+                  <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-2">Reste à vivre (Total Cartes)</p>
+                  <h1 className="text-5xl font-black text-slate-900 tracking-tight">{fmt(totalEnveloppes)} <span className="text-3xl text-slate-400">€</span></h1>
+                </div>
+
+                <div className="mt-8 mb-8">
+                  <div className="flex overflow-x-auto space-x-4 pb-6 px-6 snap-x snap-mandatory hide-scrollbar">
+                    {(currentConfig.accounts || []).map(acc => {
+                      const status = budgetStatuses[acc.id] || { ...acc, remaining: 0 };
+                      return <BankCard key={acc.id} status={status} gradient={GRADIENTS[acc.color] || 'from-slate-500 to-slate-600'} pendingAmount={finances.pendingAmounts[acc.id] || 0} pendingSavings={finances.pendingSavingsAmounts[acc.id] || 0} onClick={() => setHistoryCard(acc.id)} />
+                    })}
+                    <button onClick={() => setEditingCard(null)} className="shrink-0 w-[280px] h-[170px] rounded-[1.5rem] p-5 border-2 border-dashed border-slate-300 flex flex-col items-center justify-center text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors snap-center snap-always">
+                      <i className="fas fa-plus text-3xl mb-2"></i><span className="font-bold">Nouvelle carte</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="px-6 mb-8">
+                  <h3 className="font-bold text-slate-800 text-lg mb-4">À régler ce mois-ci</h3>
+                  <div className="bg-white rounded-[2rem] shadow-sm border border-slate-100 overflow-hidden">
+                    {(currentConfig.bills || []).filter(b => !b.paid).map(bill => (
+                      <div key={bill.id} onClick={() => toggleBill(bill.id, bill.paid)} className="flex items-center justify-between p-4 border-b border-slate-50 cursor-pointer hover:bg-slate-50">
+                        <div className="flex items-center space-x-4">
+                          <div className="w-6 h-6 rounded-full border-2 border-slate-300 flex shrink-0"></div>
+                          <div>
+                            <p className="font-bold text-slate-800">{bill.name}</p>
+                            <div className="flex flex-wrap items-center gap-1 mt-1">
+                              {(bill.owners || []).length > 0 ? (
+                                bill.owners.map(id => {
+                                  const acc = (currentConfig.accounts || []).find(a => a.id === id);
+                                  return <span key={id} className={`text-[9px] text-white px-1.5 py-0.5 rounded font-bold uppercase ${acc ? acc.color : 'bg-slate-400'}`}>{acc ? acc.label : '...'}</span>
+                                })
+                              ) : <span className="text-[9px] bg-slate-100 text-slate-400 px-1.5 py-0.5 rounded font-bold uppercase">Non assigné</span>}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="font-black text-slate-900">{fmt(parseNumber(bill.amount))} €</div>
+                      </div>
+                    ))}
+                    {(currentConfig.bills || []).filter(b => !b.paid).length === 0 && (
+                      <div className="p-8 text-center text-slate-400">
+                        <div className="w-12 h-12 bg-emerald-100 rounded-full flex items-center justify-center mx-auto mb-3"><i className="fas fa-check text-emerald-500 text-xl"></i></div>
+                        <p className="font-bold text-slate-600 mb-1">Tout est réglé pour l'instant !</p>
+                      </div>
+                    )}
+                    {(currentConfig.bills || []).filter(b => b.paid).length > 0 && (
+                      <div className="bg-slate-50/80 border-t border-slate-100">
+                        <button onClick={() => setShowPaidBills(!showPaidBills)} className="w-full flex items-center justify-between p-4 text-xs font-bold text-slate-400 uppercase tracking-widest active:bg-slate-100 transition-colors">
+                          <span className="flex items-center"><i className="fas fa-check-circle text-emerald-500 mr-2 opacity-70"></i>Factures validées</span>
+                          <i className={`fas fa-chevron-${showPaidBills ? 'up' : 'down'}`}></i>
+                        </button>
+                        {showPaidBills && (
+                          <div className="px-4 pb-4 space-y-2 animate-in fade-in duration-200">
+                            {(currentConfig.bills || []).filter(b => b.paid).map(bill => (
+                              <div key={bill.id} onClick={() => toggleBill(bill.id, bill.paid)} className="flex items-center justify-between p-3 bg-white rounded-xl border border-slate-100 opacity-60 cursor-pointer hover:opacity-100 transition-opacity">
+                                <div className="flex items-center space-x-3"><i className="fas fa-undo text-slate-400"></i><p className="font-bold text-slate-500 line-through text-sm">{bill.name}</p></div>
+                                <div className="font-bold text-slate-400 line-through">{fmt(parseNumber(bill.amount))} €</div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'bills' && <BillsTab config={currentConfig} onSave={async (c) => { await setDoc(doc(db, actualMonthsPath, currentMonth), c, { merge: true }) }} showToast={showToast} />}
+
+            {activeTab === 'stats' && (
+              <div className="pt-6 px-6 animate-in slide-in-from-right-8 duration-300">
+                <h2 className="text-2xl font-black text-slate-900 mb-6">Budget Glissant</h2>
+                <div className="mb-4 text-xs text-slate-500 bg-white p-4 rounded-2xl border border-slate-100 shadow-sm">
+                    <i className="fas fa-info-circle text-blue-500 mr-2"></i> Divise l'enveloppe par le nombre de jours. <strong>Si vous économisez, le solde monte en vert.</strong>
+                </div>
+                <div className="space-y-3">
+                  {(currentConfig.accounts || []).map(acc => {
+                    const status = budgetStatuses[acc.id] || { ...acc, accumulatedDailyBudget: 0, baseDailyAllowance: 0 };
+                    const isNegative = status.accumulatedDailyBudget < 0;
+                    const isPositive = status.accumulatedDailyBudget > 0;
+                    return (
+                      <div key={acc.id} className="bg-white p-4 rounded-2xl shadow-sm border border-slate-100 flex justify-between items-center">
+                        <div className="flex items-center space-x-3">
+                          <div className={`w-10 h-10 rounded-full flex items-center justify-center ${status.color.replace('bg-', 'bg-').replace('500', '100')}`}><i className={`fas ${status.icon} ${status.color.replace('bg-', 'text-')}`}></i></div>
+                          <div>
+                            <span className="font-bold text-slate-800 block">{status.label}</span>
+                            <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">Base: {status.baseDailyAllowance.toFixed(2)} €/j</span>
+                          </div>
+                        </div>
+                        <div className="text-right">
+                          <p className={`text-lg font-black ${isNegative ? 'text-red-500' : (status.baseDailyAllowance <= 0 ? 'text-slate-400' : (isPositive ? 'text-emerald-500' : 'text-slate-900'))}`}>
+                            {isPositive ? '+' : ''}{status.accumulatedDailyBudget.toFixed(2)} <span className="text-sm">€</span>
+                          </p>
+                          <p className="text-[10px] text-slate-400 font-bold">{isNegative ? 'de découvert' : (status.baseDailyAllowance <= 0 ? 'Non alimenté' : 'économisés')}</p>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'savings' && (
+              <div className="pt-6 px-6 animate-in slide-in-from-right-8 duration-300">
+                <div className="flex justify-between items-center mb-6">
+                  <h2 className="text-2xl font-black text-slate-900">Épargne</h2>
+                  <button onClick={() => setShowSavingsSheet(true)} className="bg-emerald-100 text-emerald-700 px-3 py-1.5 rounded-xl font-bold text-sm shadow-sm active:scale-95 transition-transform"><i className="fas fa-piggy-bank mr-2"></i>Transférer</button>
+                </div>
+                
+                <h3 className="font-bold text-slate-800 text-lg mb-4">Fonds d'urgence</h3>
+                <div className="bg-white p-6 rounded-[2rem] shadow-sm border border-slate-100 mb-8 relative">
+                  <div className="mb-2 flex justify-between items-end">
+                    <span className="text-3xl font-black text-indigo-600">{fmt(globalSavings.emergencyTotal, 0)} €</span>
+                    <span className="text-sm font-bold text-slate-400">Obj: {fmt(emergencyTarget, 0)} €</span>
+                  </div>
+                  <div className="w-full bg-slate-100 rounded-full h-3 mb-2 overflow-hidden"><div className="h-3 rounded-full bg-indigo-500 transition-all" style={{ width: `${Math.min((globalSavings.emergencyTotal / (emergencyTarget || 1)) * 100, 100)}%` }}></div></div>
+                  <p className="text-[10px] font-medium text-slate-400 mt-2">Cible par défaut = 3 mois de factures.</p>
+                </div>
+
+                <div className="flex justify-between items-center mb-4">
+                  <h3 className="font-bold text-slate-800 text-lg">Vos Projets</h3>
+                  <button onClick={() => {
+                    if(showNewGoal) {
+                      setShowNewGoal(false);
+                      setGoalData({ id: null, name: '', target: '', monthlyTarget: '', icon: 'fa-piggy-bank', color: 'bg-indigo-500', owners: [] });
+                    } else {
+                      setShowNewGoal(true);
+                    }
+                  }} className="text-indigo-600 bg-indigo-50 px-3 py-1 rounded-full text-xs font-bold active:scale-95 transition-transform">
+                    {showNewGoal ? "Annuler" : "+ Objectif"}
+                  </button>
+                </div>
+
+                {showNewGoal && (
+                  <div className="bg-indigo-50 p-4 rounded-3xl border border-indigo-100 mb-6 animate-in fade-in">
+                    <div className="space-y-4 mb-4">
+                      <div>
+                        <input type="text" placeholder="Nom de l'objectif (ex: Vacances)" value={goalData.name} onChange={e => setGoalData({...goalData, name: e.target.value})} className="w-full p-3 rounded-xl font-bold text-sm border border-indigo-200 outline-none bg-white mb-2" />
+                        <div className="flex space-x-2">
+                          <input type="text" inputMode="decimal" placeholder="Montant cible (€)" value={goalData.target} onChange={e => setGoalData({...goalData, target: e.target.value.replace('.', ',')})} className="w-full p-3 rounded-xl font-bold text-sm border border-indigo-200 outline-none bg-white" />
+                          <input type="text" inputMode="decimal" placeholder="Par mois (€)" value={goalData.monthlyTarget} onChange={e => setGoalData({...goalData, monthlyTarget: e.target.value.replace('.', ',')})} className="w-full p-3 rounded-xl font-bold text-sm border border-indigo-200 outline-none bg-white" />
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-indigo-400 uppercase tracking-wider mb-2">Couleur du projet</label>
+                        <div className="flex flex-wrap gap-2">{COLORS_DB.map(c => <button type="button" key={c} onClick={()=>setGoalData({...goalData, color: c})} className={`w-8 h-8 rounded-full shadow-sm transition-all ${c} ${goalData.color === c ? 'ring-2 ring-offset-2 ring-indigo-300 scale-110' : ''}`}></button>)}</div>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-indigo-400 uppercase tracking-wider mb-2">Icône</label>
+                        <div className="flex flex-wrap gap-2">{ICONS_DB.map(i => <button type="button" key={i} onClick={()=>setGoalData({...goalData, icon: i})} className={`w-10 h-10 rounded-xl flex items-center justify-center text-lg transition-colors ${goalData.icon === i ? 'bg-slate-800 text-white shadow-md' : 'bg-white text-slate-400 border border-slate-200'}`}><i className={`fas ${i}`}></i></button>)}</div>
+                      </div>
+                      <div className="pt-2">
+                        <label className="block text-[10px] font-bold text-indigo-400 uppercase tracking-wider mb-2">Comptes participants</label>
+                        <div className="flex flex-wrap gap-2">
+                          {(currentConfig.accounts || []).map(acc => {
+                            const isSelected = (goalData.owners || []).includes(acc.id);
+                            return <button key={acc.id} type="button" onClick={() => setGoalData({...goalData, owners: isSelected ? (goalData.owners || []).filter(id => id !== acc.id) : [...(goalData.owners || []), acc.id]})} className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all border ${isSelected ? acc.color + ' text-white border-transparent' : 'bg-white text-indigo-500 border-indigo-200'}`}><i className={`fas ${isSelected ? 'fa-check' : 'fa-plus'} mr-1.5 opacity-60`}></i>{acc.label}</button>
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                    <button type="button" onClick={handleSaveGoal} className="w-full py-3 bg-indigo-600 text-white rounded-xl font-bold shadow-sm active:scale-95 transition-transform">
+                      {goalData.id ? "Enregistrer les modifications" : "Créer l'objectif"}
+                    </button>
+                  </div>
+                )}
+
+                <div className="space-y-4 mb-8">
+                  {(currentConfig.savings?.goals || []).map((goal) => {
+                    const current = globalSavings.goalsData[goal.id] || 0;
+                    const percentage = Math.min((current / goal.target) * 100, 100);
+                    return (
+                      <div key={goal.id} className="bg-white p-5 rounded-3xl shadow-sm border border-slate-100 relative group">
+                        
+                        <div className="absolute -top-2 -right-2 flex space-x-1">
+                          <button onClick={() => handleEditGoalClick(goal)} className="w-7 h-7 bg-slate-100 text-slate-500 rounded-full flex items-center justify-center shadow-sm active:scale-90 transition-transform"><i className="fas fa-pen text-[10px]"></i></button>
+                          <button onClick={() => handleDeleteGoal(goal.id)} className="w-7 h-7 bg-red-50 text-red-500 rounded-full flex items-center justify-center shadow-sm active:scale-90 transition-transform"><i className="fas fa-times text-xs"></i></button>
+                        </div>
+
+                        <div className="flex justify-between items-start mb-3">
+                          <div>
+                            <div className="flex items-center space-x-3"><i className={`fas ${goal.icon} ${goal.color.replace('bg-', 'text-')} text-lg`}></i><span className="font-bold text-slate-800">{goal.name}</span></div>
+                            {parseNumber(goal.monthlyTarget) > 0 && <span className="text-[9px] bg-teal-50 text-teal-600 px-1.5 py-0.5 rounded font-bold uppercase mt-2 inline-block border border-teal-100">Objectif : {fmt(goal.monthlyTarget)} € / mois</span>}
+                          </div>
+                          <span className="font-black text-slate-900 text-right shrink-0">{fmt(current, 0)} € <br/><span className="text-xs text-slate-400">/ {fmt(goal.target, 0)} €</span></span>
+                        </div>
+                        <div className="w-full bg-slate-100 rounded-full h-2 overflow-hidden mt-1"><div className={`h-2 rounded-full ${goal.color} transition-all`} style={{ width: `${percentage}%` }}></div></div>
+                      </div>
+                    );
+                  })}
+                  {(!currentConfig.savings?.goals || currentConfig.savings.goals.length === 0) && !showNewGoal && (
+                    <div className="text-center py-6 border border-dashed border-slate-200 rounded-3xl">
+                      <p className="text-sm text-slate-400">Aucun projet configuré.</p>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </main>
+
+          <nav className="bg-white/90 backdrop-blur-md border-t border-slate-100 flex justify-between items-center z-40 shadow-[0_-10px_40px_rgba(0,0,0,0.05)] pb-safe pt-2 px-2 shrink-0">
+            <button onClick={() => setActiveTab('home')} className={`flex flex-col items-center p-2 w-16 ${activeTab === 'home' ? 'text-slate-900' : 'text-slate-400'}`}><i className="fas fa-home text-2xl"></i><span className="text-[10px] font-bold mt-1">Accueil</span></button>
+            <button onClick={() => setActiveTab('bills')} className={`flex flex-col items-center p-2 w-16 ${activeTab === 'bills' ? 'text-slate-900' : 'text-slate-400'}`}><i className="fas fa-file-invoice-dollar text-2xl"></i><span className="text-[10px] font-bold mt-1">Factures</span></button>
+            <div className="relative -top-8"><button onClick={() => setShowAddSheet(true)} className="w-14 h-14 bg-slate-900 text-white rounded-full flex items-center justify-center shadow-lg active:scale-95 transition-transform"><i className="fas fa-plus text-2xl"></i></button></div>
+            <button onClick={() => setActiveTab('stats')} className={`flex flex-col items-center p-2 w-16 ${activeTab === 'stats' ? 'text-slate-900' : 'text-slate-400'}`}><i className="fas fa-chart-pie text-2xl"></i><span className="text-[10px] font-bold mt-1">Glissant</span></button>
+            <button onClick={() => setActiveTab('savings')} className={`flex flex-col items-center p-2 w-16 ${activeTab === 'savings' ? 'text-slate-900' : 'text-slate-400'}`}><i className="fas fa-piggy-bank text-2xl"></i><span className="text-[10px] font-bold mt-1">Épargne</span></button>
+          </nav>
+
+          {/* MODALES OVERLAYS */}
+          {historyCard && (() => {
+            const status = budgetStatuses[historyCard] || { remaining:0, spentThisMonth:0, depositedThisMonth:0 };
+            const cardTxs = finances.txs.filter(t => (t.category === status.id || t.category === status.category) && (t.type === 'expense' || t.type === 'deposit'));
+            return (
+              <div className="fixed inset-0 bg-slate-50 z-50 overflow-y-auto pb-safe animate-in slide-in-from-right-full duration-300 w-full max-w-md mx-auto h-full">
+                <div className="sticky top-0 bg-slate-50/90 backdrop-blur-md p-4 flex justify-between items-center z-10 pt-safe">
+                  <div className="flex items-center space-x-3"><button onClick={() => setHistoryCard(null)} className="w-10 h-10 bg-white rounded-full flex justify-center items-center shadow-sm active:scale-90 transition-transform"><i className="fas fa-arrow-left text-slate-800"></i></button><h2 className="text-xl font-black text-slate-900">{status.label}</h2></div>
+                  <button onClick={() => setEditingCard(status)} className="w-10 h-10 bg-white rounded-full shadow-sm text-slate-400 hover:text-slate-800"><i className="fas fa-cog"></i></button>
+                </div>
+                <div className="p-6 pt-2 pb-20">
+                  <div className={`p-6 rounded-[2rem] text-white mb-8 shadow-xl bg-gradient-to-br ${GRADIENTS[status.color]} relative overflow-hidden`}>
+                    <i className={`fas ${status.icon} absolute -right-4 -bottom-4 text-[7rem] opacity-20 transform -rotate-12`}></i>
+                    <p className="text-white/80 text-[11px] font-bold uppercase tracking-widest mb-1">Solde actuel</p>
+                    <h3 className="text-4xl font-black mb-1">{fmt(status.remaining)} €</h3>
+                    <div className="mt-4 border-t border-white/20 pt-3 flex justify-between text-white/90 text-xs font-medium"><span>Dépensé : {fmt(status.spentThisMonth)} €</span><span>Ajouté : {fmt(status.depositedThisMonth)} €</span></div>
+                  </div>
+                  <h3 className="font-bold text-slate-800 mb-4 px-1">Historique complet du mois</h3>
+                  <div className="space-y-3">
+                    {cardTxs.length > 0 ? cardTxs.map(t => (
+                      <div key={t.id} className="bg-white p-4 rounded-2xl shadow-sm border border-slate-100 flex justify-between items-center">
+                        <div className="flex items-center space-x-3"><div className={`w-10 h-10 rounded-full flex items-center justify-center ${t.amount > 0 ? 'bg-emerald-100' : 'bg-slate-100'}`}><i className={`fas ${t.amount > 0 ? 'fa-arrow-down text-emerald-500' : 'fa-shopping-bag text-slate-400'}`}></i></div><div><p className="font-bold text-slate-800">{t.desc}</p><p className="text-xs text-slate-400">{new Date(t.date).toLocaleDateString('fr-FR')}</p></div></div>
+                        <div className="flex items-center space-x-3">
+                          <p className={`font-black ${t.amount > 0 ? 'text-emerald-500' : 'text-slate-900'}`}>{t.amount > 0 ? '+' : ''}{fmt(t.amount)} €</p>
+                          <button onClick={() => handleDeleteTransaction(t.id)} className="w-8 h-8 bg-red-50 text-red-500 rounded-full flex items-center justify-center active:scale-90 transition-transform"><i className="fas fa-trash text-xs"></i></button>
+                        </div>
+                      </div>
+                    )) : <div className="text-center py-10 text-slate-400 bg-white rounded-3xl border border-slate-100"><i className="fas fa-receipt text-4xl mb-3 opacity-30"></i><p className="font-medium">Aucun mouvement ce mois-ci.</p></div>}
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
+          <BottomSheet isOpen={showAddSheet} onClose={() => setShowAddSheet(false)} title="Gérer une carte">
+               <TransactionForm currentConfig={currentConfig} onSubmit={handleAddTransaction} isSubmitting={isSubmitting} />
+          </BottomSheet>
+
+          <BottomSheet isOpen={showSavingsSheet} onClose={() => setShowSavingsSheet(false)} title="Mettre de côté" icon="fa-piggy-bank text-emerald-500">
+               <SavingForm currentConfig={currentConfig} onSubmit={handleAddSaving} isSubmitting={isSubmitting} />
+          </BottomSheet>
+
+          {editingCard !== undefined && <CardEditModal card={editingCard} onClose={() => setEditingCard(undefined)} onSave={handleSaveCard} onDelete={handleDeleteCard} />}
+        </React.Fragment>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
